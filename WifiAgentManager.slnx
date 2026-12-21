@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WifiAgentManager.Api/WifiAgentManager.Api.csproj" />
+    <Project Path="src/WifiAgentManager.Application/WifiAgentManager.Application.csproj" />
+    <Project Path="src/WifiAgentManager.Domain/WifiAgentManager.Domain.csproj" />
+    <Project Path="src/WifiAgentManager.Infrastructure/WifiAgentManager.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WifiAgentManager.Tests/WifiAgentManager.Tests.csproj" />
+  </Folder>
+</Solution>
