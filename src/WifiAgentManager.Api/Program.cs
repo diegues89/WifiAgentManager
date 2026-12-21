@@ -72,7 +72,7 @@ var summaries = new[]
 };
 
 
-
+// Api api/networks
 app.MapGet("/api/networks", async (
     WifiNetworkService service,
     CancellationToken cancellationToken) =>
