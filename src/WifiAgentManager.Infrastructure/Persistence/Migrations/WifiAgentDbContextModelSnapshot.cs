@@ -60,6 +60,49 @@ namespace WifiAgentManager.Infrastructure.Persistence.Migrations
                     b.ToTable("ConnectivityChecks", (string)null);
                 });
 
+            modelBuilder.Entity("WifiAgentManager.Domain.Entities.WifiIncident", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("EndedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("FailureCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("InitialSsid")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<bool>("IsResolved")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("LastObservedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("LastSsid")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("StartedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IsResolved");
+
+                    b.HasIndex("StartedAtUtc");
+
+                    b.ToTable("WifiIncidents", (string)null);
+                });
+
             modelBuilder.Entity("WifiAgentManager.Domain.Entities.WifiNetwork", b =>
                 {
                     b.Property<Guid>("Id")

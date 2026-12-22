@@ -36,6 +36,11 @@ builder.Services.AddScoped<
     ConnectivityCheckRepository>();
 
 builder.Services.AddScoped<ConnectivityDiagnosticService>();    
+builder.Services.AddScoped<
+    IWifiIncidentRepository,
+    WifiIncidentRepository>();
+
+builder.Services.AddScoped<WifiIncidentService>();
 builder.Services.AddEndpointsApiExplorer();
 
 builder.Services.AddSwaggerGen();
@@ -167,6 +172,24 @@ app.MapGet("/api/wifi/diagnostic/history", async (
 })
 .WithName("GetConnectivityHistory")
 .WithTags("WiFi");
+
+//EndPoint Incidentes WiFi
+app.MapGet("/api/wifi/incidents", async (
+    WifiIncidentService service,
+    int take = 50,
+    CancellationToken cancellationToken = default) =>
+{
+    if (take < 1 || take > 500)
+        return Results.BadRequest(
+            "Take debe estar entre 1 y 500.");
+
+    var incidents = await service.GetHistoryAsync(
+        take, cancellationToken);
+
+    return Results.Ok(incidents);
+})
+.WithName("GetWifiIncidents")
+.WithTags("WiFi Incidents");
 
 app.Run();
 

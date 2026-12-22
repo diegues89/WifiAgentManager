@@ -37,7 +37,12 @@ public class WifiMonitoringWorker : BackgroundService
 
                 var result = await diagnosticService.DiagnoseAndSaveAsync(
                     stoppingToken);
+                var incidentService = scope.ServiceProvider
+                    .GetRequiredService<WifiIncidentService>();
 
+                await incidentService.ProcessDiagnosticAsync(
+                    result,
+                    stoppingToken);
                 _logger.LogInformation(
                     "Diagnóstico WiFi: SSID={Ssid}, Estado={Status}, Internet={Internet}",
                     result.ConnectedSsid,

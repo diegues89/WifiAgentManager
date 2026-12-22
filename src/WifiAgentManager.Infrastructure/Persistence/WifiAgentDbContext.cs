@@ -13,6 +13,7 @@ public class WifiAgentDbContext : DbContext
 
     public DbSet<WifiNetwork> WifiNetworks => Set<WifiNetwork>();
     public DbSet<ConnectivityCheck> ConnectivityChecks => Set<ConnectivityCheck>();
+    public DbSet<WifiIncident> WifiIncidents => Set<WifiIncident>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -65,6 +66,30 @@ public class WifiAgentDbContext : DbContext
                 .IsRequired();
 
             entity.HasIndex(x => x.CheckedAtUtc);
+        });
+        modelBuilder.Entity<WifiIncident>(entity =>
+        {
+            entity.ToTable("WifiIncidents");
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.InitialSsid)
+                .HasMaxLength(100);
+
+            entity.Property(x => x.LastSsid)
+                .HasMaxLength(100);
+
+            entity.Property(x => x.Status)
+                .IsRequired()
+                .HasMaxLength(50);
+
+            entity.Property(x => x.StartedAtUtc).IsRequired();
+            entity.Property(x => x.LastObservedAtUtc).IsRequired();
+            entity.Property(x => x.IsResolved).IsRequired();
+            entity.Property(x => x.FailureCount).IsRequired();
+
+            entity.HasIndex(x => x.StartedAtUtc);
+            entity.HasIndex(x => x.IsResolved);
         });
     }
 }
