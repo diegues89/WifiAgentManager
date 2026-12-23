@@ -5,6 +5,9 @@ using WifiAgentManager.Infrastructure.Repositories;
 using WifiAgentManager.Application.Services;
 using WifiAgentManager.Infrastructure.Services;
 using WifiAgentManager.Infrastructure.Services.Background;
+using WifiAgentManager.Application.Options;
+using WifiAgentManager.Application.Interfaces;
+using WifiAgentManager.Application.Services;
 
 
 var builder = WebApplication.CreateBuilder(args);
@@ -39,8 +42,16 @@ builder.Services.AddScoped<ConnectivityDiagnosticService>();
 builder.Services.AddScoped<
     IWifiIncidentRepository,
     WifiIncidentRepository>();
-
+builder.Services.AddScoped<
+    IRecoveryDecisionService,
+    RecoveryDecisionService>();
 builder.Services.AddScoped<WifiIncidentService>();
+builder.Services.AddScoped<
+    IWifiRecoveryExecutor,
+    WindowsWifiRecoveryExecutor>();
+builder.Services.AddScoped<
+    IWifiRecoveryCoordinator,
+    WifiRecoveryCoordinator>();
 builder.Services.AddEndpointsApiExplorer();
 
 builder.Services.AddSwaggerGen();
@@ -50,7 +61,12 @@ builder.Services.AddHttpClient("ConnectivityCheck", client =>
     client.Timeout = TimeSpan.FromSeconds(5);
 });
 builder.Services.AddHostedService<WifiMonitoringWorker>();
+builder.Services.Configure<WifiRecoveryOptions>(
+    builder.Configuration.GetSection("WifiRecovery"));
 
+builder.Services.AddSingleton<
+    IRecoveryCooldownService,
+    RecoveryCooldownService>();
 var app = builder.Build();
 if (app.Environment.IsDevelopment())
 {
