@@ -63,7 +63,8 @@ builder.Services.AddHttpClient("ConnectivityCheck", client =>
 builder.Services.AddHostedService<WifiMonitoringWorker>();
 builder.Services.Configure<WifiRecoveryOptions>(
     builder.Configuration.GetSection("WifiRecovery"));
-
+builder.Services.Configure<WifiHomeOptions>(
+    builder.Configuration.GetSection("WifiHome"));
 builder.Services.AddSingleton<
     IRecoveryCooldownService,
     RecoveryCooldownService>();

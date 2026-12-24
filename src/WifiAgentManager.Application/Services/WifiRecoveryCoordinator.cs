@@ -10,7 +10,6 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
     private readonly IConnectivityChecker _connectivityChecker;
     private readonly WifiNetworkMonitorService _networkMonitor;
     private readonly IWifiRecoveryExecutor _recoveryExecutor;
-
     private readonly IRecoveryCooldownService _cooldownService;
 
     public WifiRecoveryCoordinator(
@@ -30,31 +29,20 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
     {
         var actions = new List<RecoveryActionResult>();
 
-        if (!_cooldownService.CanRecover())
-        {
-            return CreateReport(
-                initialDiagnostic: await _connectivityChecker.DiagnoseAsync(cancellationToken),
-                finalDiagnostic: null,
-                actions: actions,
-                recovered: false,
-                message: "La recuperación está en cooldown. Se esperará antes de intentar nuevamente.");
-        }
-
-        // 1. Diagnosticar la conexión.
+        // 1. Diagnosticar la conexión actual.
         var initialDiagnostic =
             await _connectivityChecker.DiagnoseAsync(cancellationToken);
 
-        _cooldownService.RegisterRecoveryAttempt();
-
+        // 2. Si Internet funciona, evaluar failback.
         if (initialDiagnostic.IsInternetAvailable == true)
         {
-            return CreateReport(
-                initialDiagnostic,
+            return await TryFailbackAsync(
                 initialDiagnostic,
                 actions,
-                true,
-                "Internet funciona correctamente. No se necesita recuperación.");
+                cancellationToken);
         }
+
+        // Un diagnóstico no concluyente no debe provocar cambios de red.
         if (initialDiagnostic.IsWifiConnected &&
             initialDiagnostic.IsInternetAvailable is null)
         {
@@ -66,17 +54,20 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
                 "El diagnóstico no es concluyente. No se ejecutará ninguna acción.");
         }
 
-        if (initialDiagnostic.IsInternetAvailable is null)
+        // 3. Comprobar cooldown de failover.
+        if (!_cooldownService.CanRecover())
         {
             return CreateReport(
                 initialDiagnostic,
                 null,
                 actions,
                 false,
-                "El diagnóstico no es concluyente. No se ejecutará ninguna acción.");
+                "La recuperación está en cooldown. Se esperará antes de intentar nuevamente.");
         }
 
-        // 2. Consultar las redes configuradas y visibles.
+        _cooldownService.RegisterRecoveryAttempt();
+
+        // 4. Consultar las redes configuradas y visibles.
         var networks = await _networkMonitor.GetStatusAsync(
             cancellationToken);
 
@@ -91,36 +82,30 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
             .OrderBy(x => x.Priority)
             .ToList();
 
-        // 3. Si existe otra red, probar las alternativas por orden de prioridad.
-        if (alternatives.Count > 0)
+        // 5. Intentar conectar a las redes alternativas por prioridad.
+        foreach (var network in alternatives)
         {
-            foreach (var network in alternatives)
+            var verification = await ConnectAndVerifyAsync(
+                initialDiagnostic,
+                network.Ssid,
+                RecoveryActionType.ConnectToNextNetwork,
+                actions,
+                cancellationToken);
+
+            if (verification.Recovered)
             {
-                // Intentar conectar a la red alternativa.
-                var result = await _recoveryExecutor.ExecuteAsync(
-                    RecoveryActionType.ConnectToNextNetwork,
-                    network.Ssid,
-                    cancellationToken);
+                _cooldownService.Reset();
 
-                actions.Add(result);
-
-                // Si Windows no pudo iniciar la conexión, probar la siguiente.
-                if (!result.Success)
-                    continue;
-
-                // Verificar si recuperamos Internet.
-                var verification = await VerifyRecoveryAsync(
+                return CreateReport(
                     initialDiagnostic,
+                    verification.Diagnostic,
                     actions,
-                    cancellationToken);
-
-                if (verification.Recovered)
-                    return verification;
+                    true,
+                    $"Internet se recuperó conectando a {network.Ssid}.");
             }
         }
 
-        // 4. No hay una alternativa visible.
-        // Reiniciar el adaptador WiFi.
+        // 6. Si ninguna alternativa funcionó, reiniciar el adaptador.
         var restartResult = await _recoveryExecutor.ExecuteAsync(
             RecoveryActionType.RestartWifiAdapter,
             cancellationToken: cancellationToken);
@@ -137,8 +122,8 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
                 "No se pudo reiniciar el adaptador WiFi.");
         }
 
-        // 5. Esperar a que Windows recupere el adaptador.
-        IReadOnlyList<WifiNetworkStatus>? availableNetworks = null;
+        // 7. Esperar a que Windows vuelva a detectar redes.
+        IReadOnlyList<WifiNetworkStatus> availableNetworks = [];
 
         for (var attempt = 1; attempt <= 5; attempt++)
         {
@@ -165,39 +150,34 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
             }
         }
 
-        // 6. Si volvieron a aparecer redes, conectar a la prioritaria.
-        if (availableNetworks is { Count: > 0 })
+        // 8. Probar las redes detectadas por prioridad.
+        foreach (var network in availableNetworks)
         {
-            var selectedNetwork = availableNetworks[0];
-
             var action = string.Equals(
-                selectedNetwork.Ssid,
+                network.Ssid,
                 initialDiagnostic.ConnectedSsid,
                 StringComparison.OrdinalIgnoreCase)
                     ? RecoveryActionType.ReconnectCurrentNetwork
                     : RecoveryActionType.ConnectToNextNetwork;
 
-            var connectionResult = await _recoveryExecutor.ExecuteAsync(
-                action,
-                selectedNetwork.Ssid,
-                cancellationToken);
-
-            actions.Add(connectionResult);
-
-            if (!connectionResult.Success)
-            {
-                return CreateReport(
-                    initialDiagnostic,
-                    null,
-                    actions,
-                    false,
-                    "Las redes volvieron a aparecer, pero no se pudo iniciar la conexión.");
-            }
-
-            return await VerifyRecoveryAsync(
+            var verification = await ConnectAndVerifyAsync(
                 initialDiagnostic,
+                network.Ssid,
+                action,
                 actions,
                 cancellationToken);
+
+            if (verification.Recovered)
+            {
+                _cooldownService.Reset();
+
+                return CreateReport(
+                    initialDiagnostic,
+                    verification.Diagnostic,
+                    actions,
+                    true,
+                    $"Internet se recuperó conectando a {network.Ssid}.");
+            }
         }
 
         return CreateReport(
@@ -205,33 +185,200 @@ public class WifiRecoveryCoordinator : IWifiRecoveryCoordinator
             null,
             actions,
             false,
-            "Después de reiniciar el adaptador no se detectaron redes configuradas.");
+            "No se pudo recuperar la conexión a Internet.");
     }
 
-    private async Task<WifiRecoveryReport> VerifyRecoveryAsync(
+    private async Task<WifiRecoveryReport> TryFailbackAsync(
         ConnectivityDiagnostic initialDiagnostic,
         List<RecoveryActionResult> actions,
         CancellationToken cancellationToken)
     {
-        // Dar tiempo a Windows para establecer la conexión.
+        // No se puede evaluar failback si no conocemos la red actual.
+        if (string.IsNullOrWhiteSpace(initialDiagnostic.ConnectedSsid))
+        {
+            return CreateReport(
+                initialDiagnostic,
+                initialDiagnostic,
+                actions,
+                true,
+                "Internet funciona, pero no se pudo identificar la red actual.");
+        }
+
+        var networks = await _networkMonitor.GetStatusAsync(
+            cancellationToken);
+
+        var currentNetwork = networks.FirstOrDefault(x =>
+            string.Equals(
+                x.Ssid,
+                initialDiagnostic.ConnectedSsid,
+                StringComparison.OrdinalIgnoreCase));
+
+        // Solo se realiza failback desde una red configurada y habilitada.
+        if (currentNetwork is null || !currentNetwork.IsEnabled)
+        {
+            return CreateReport(
+                initialDiagnostic,
+                initialDiagnostic,
+                actions,
+                true,
+                "Internet funciona correctamente. No se realizará failback porque la red actual no está configurada como red habilitada.");
+        }
+
+        // Buscar redes disponibles con prioridad superior.
+        var preferredNetworks = networks
+            .Where(x =>
+                x.IsEnabled &&
+                x.IsAvailable &&
+                x.Priority < currentNetwork.Priority)
+            .OrderBy(x => x.Priority)
+            .ToList();
+
+        if (preferredNetworks.Count == 0)
+        {
+            return CreateReport(
+                initialDiagnostic,
+                initialDiagnostic,
+                actions,
+                true,
+                "Internet funciona correctamente. No hay redes de mayor prioridad disponibles.");
+        }
+
+        //  No repetir intentos de failback continuamente.
+        if (!_cooldownService.CanAttemptFailback())
+        {
+            return CreateReport(
+                initialDiagnostic,
+                initialDiagnostic,
+                actions,
+                true,
+                "Internet funciona correctamente. El intento de retorno a una red prioritaria está en cooldown.");
+        }
+
+        _cooldownService.RegisterFailbackAttempt();
+
+        foreach (var preferredNetwork in preferredNetworks)
+        {
+            var result = await _recoveryExecutor.ExecuteAsync(
+                RecoveryActionType.ConnectToNextNetwork,
+                preferredNetwork.Ssid,
+                cancellationToken);
+
+            actions.Add(result);
+
+            if (!result.Success)
+                continue;
+
+            // Verificar que la red prioritaria realmente tenga Internet.
+            await Task.Delay(
+                TimeSpan.FromSeconds(8),
+                cancellationToken);
+
+            var verification =
+                await _connectivityChecker.DiagnoseAsync(cancellationToken);
+
+            if (verification.IsInternetAvailable == true &&
+                string.Equals(
+                    verification.ConnectedSsid,
+                    preferredNetwork.Ssid,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                _cooldownService.ResetFailback();
+
+                return CreateReport(
+                    initialDiagnostic,
+                    verification,
+                    actions,
+                    true,
+                    $"Failback exitoso. Se regresó a {preferredNetwork.Ssid}.");
+            }
+
+            // La red prioritaria no funcionó.
+            // Intentar recuperar la red alternativa original.
+            var restoreResult = await _recoveryExecutor.ExecuteAsync(
+                RecoveryActionType.ReconnectCurrentNetwork,
+                initialDiagnostic.ConnectedSsid,
+                cancellationToken);
+
+            actions.Add(restoreResult);
+
+            if (restoreResult.Success)
+            {
+                await Task.Delay(
+                    TimeSpan.FromSeconds(8),
+                    cancellationToken);
+            }
+
+            var restoredDiagnostic =
+                await _connectivityChecker.DiagnoseAsync(cancellationToken);
+
+            if (restoredDiagnostic.IsInternetAvailable == true &&
+                string.Equals(
+                    restoredDiagnostic.ConnectedSsid,
+                    initialDiagnostic.ConnectedSsid,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return CreateReport(
+                    initialDiagnostic,
+                    restoredDiagnostic,
+                    actions,
+                    true,
+                    $"No se pudo regresar a {preferredNetwork.Ssid}. Se conservó la conexión mediante {initialDiagnostic.ConnectedSsid}.");
+            }
+
+            // Si no se pudo restaurar la red original, no seguir
+            // intentando otros destinos sin una conexión estable.
+            return CreateReport(
+                initialDiagnostic,
+                restoredDiagnostic,
+                actions,
+                false,
+                "Falló el failback y tampoco se pudo restaurar la conexión alternativa original.");
+        }
+
+        return CreateReport(
+            initialDiagnostic,
+            initialDiagnostic,
+            actions,
+            true,
+            "No se pudo conectar a una red de mayor prioridad. Se mantiene la conexión actual.");
+    }
+
+    private async Task<(bool Recovered, ConnectivityDiagnostic Diagnostic)>
+        ConnectAndVerifyAsync(
+            ConnectivityDiagnostic initialDiagnostic,
+            string targetSsid,
+            RecoveryActionType action,
+            List<RecoveryActionResult> actions,
+            CancellationToken cancellationToken)
+    {
+        var result = await _recoveryExecutor.ExecuteAsync(
+            action,
+            targetSsid,
+            cancellationToken);
+
+        actions.Add(result);
+
+        if (!result.Success)
+        {
+            return (false, initialDiagnostic);
+        }
+
         await Task.Delay(
             TimeSpan.FromSeconds(8),
             cancellationToken);
 
-        var finalDiagnostic =
+        var diagnostic =
             await _connectivityChecker.DiagnoseAsync(cancellationToken);
 
-        var recovered = finalDiagnostic.IsInternetAvailable == true;
+        var connectedToTarget = string.Equals(
+            diagnostic.ConnectedSsid,
+            targetSsid,
+            StringComparison.OrdinalIgnoreCase);
 
-        return CreateReport(
-            initialDiagnostic,
-            finalDiagnostic,
-            actions,
-            recovered,
-            recovered
-                ? "La conexión a Internet se recuperó correctamente."
-                : "Se intentó recuperar la conexión, pero Internet todavía no está disponible.");
-    }
+        return (
+            diagnostic.IsInternetAvailable == true && connectedToTarget,
+            diagnostic);
+            }
 
     private static WifiRecoveryReport CreateReport(
         ConnectivityDiagnostic initialDiagnostic,

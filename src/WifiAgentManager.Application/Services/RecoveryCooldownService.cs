@@ -1,3 +1,4 @@
+
 using Microsoft.Extensions.Options;
 using WifiAgentManager.Application.Interfaces;
 using WifiAgentManager.Application.Options;
@@ -7,7 +8,11 @@ namespace WifiAgentManager.Application.Services;
 public class RecoveryCooldownService : IRecoveryCooldownService
 {
     private readonly WifiRecoveryOptions _options;
-    private DateTime? _lastAttemptUtc;
+
+    private DateTime? _lastRecoveryAttemptUtc;
+    private DateTime? _lastFailbackAttemptUtc;
+
+    private readonly object _lock = new();
 
     public RecoveryCooldownService(
         IOptions<WifiRecoveryOptions> options)
@@ -17,20 +22,53 @@ public class RecoveryCooldownService : IRecoveryCooldownService
 
     public bool CanRecover()
     {
-        if (_lastAttemptUtc is null)
-            return true;
-
-        return DateTime.UtcNow - _lastAttemptUtc.Value
-            >= _options.Cooldown;
+        lock (_lock)
+        {
+            return _lastRecoveryAttemptUtc is null ||
+                DateTime.UtcNow - _lastRecoveryAttemptUtc.Value
+                >= _options.Cooldown;
+        }
     }
 
     public void RegisterRecoveryAttempt()
     {
-        _lastAttemptUtc = DateTime.UtcNow;
+        lock (_lock)
+        {
+            _lastRecoveryAttemptUtc = DateTime.UtcNow;
+        }
     }
 
     public void Reset()
     {
-        _lastAttemptUtc = null;
+        lock (_lock)
+        {
+            _lastRecoveryAttemptUtc = null;
+        }
+    }
+
+    public bool CanAttemptFailback()
+    {
+        lock (_lock)
+        {
+            return _lastFailbackAttemptUtc is null ||
+                DateTime.UtcNow - _lastFailbackAttemptUtc.Value
+                >= _options.Cooldown;
+        }
+    }
+
+    public void RegisterFailbackAttempt()
+    {
+        lock (_lock)
+        {
+            _lastFailbackAttemptUtc = DateTime.UtcNow;
+        }
+    }
+
+    public void ResetFailback()
+    {
+        lock (_lock)
+        {
+            _lastFailbackAttemptUtc = null;
+        }
     }
 }
